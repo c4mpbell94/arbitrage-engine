@@ -3,6 +3,7 @@ import pandas as pd
 import urllib.request
 import json
 import math
+from research_visuals import cost_surface, option_surface
 import concurrent.futures
 
 def request(url):
@@ -45,6 +46,7 @@ def pure():
         except Exception as e:
             st.error("Public market data unavailable: "+type(e).__name__)
     monitor()
+    cost_surface()
     st.subheader("Triangular arbitrage")
     st.info("Planned: executable three-leg order-book scanner.")
 
@@ -70,6 +72,7 @@ def derivatives():
         st.metric("Midpoint parity residual",f"{(cb+ca-pb-pa)/2-parity:.4f}")
         st.write("Option-side executable difference interval:",round(cb-pa,4), "to",round(ca-pb,4))
     st.warning("Manual inputs only. Stock execution, borrowing, dividends, exercise style and costs must be verified. US equity options are generally American-style; European equality is not directly applicable.")
+    option_surface(s,k,rate,div)
     st.subheader("Futures cost of carry")
     st.latex(r"F_0=Se^{(r-q)T}")
     st.metric("Theoretical forward price",f"{s*math.exp((rate-div)/100*t):.4f}")
