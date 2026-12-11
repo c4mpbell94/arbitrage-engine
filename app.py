@@ -4,10 +4,18 @@ import plotly.graph_objects as go
 from engine import backtest, synthetic, metrics
 from market_data import fetch_pair
 from live_monitor import render
+from arbitrage_workspaces import pure, derivatives
 st.set_page_config(page_title='Arbitrage Engine',layout='wide')
 st.title('Arbitrage Engine')
-st.caption('v0.4 / Research terminal')
-page=st.sidebar.radio('Workspace',['Backtesting','Live monitor'])
+st.caption('v0.5 / Research terminal')
+workspace=st.sidebar.radio('Strategy workspace',['Pure arbitrage','Statistical arbitrage','Derivatives arbitrage'],index=1)
+if workspace=='Pure arbitrage':
+    pure()
+    st.stop()
+if workspace=='Derivatives arbitrage':
+    derivatives()
+    st.stop()
+page=st.sidebar.radio('Statistical workspace',['Backtesting','Live monitor'])
 if page=='Live monitor':
     render()
     st.stop()
