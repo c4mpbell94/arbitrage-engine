@@ -9,7 +9,7 @@ from research_visuals import style, sensitivity
 st.set_page_config(page_title='Arbitrage Engine',layout='wide')
 style()
 st.title('ARBITRAGE ENGINE')
-st.caption('v0.7 / Quantitative research terminal')
+st.caption('v0.8 / Quantitative research terminal')
 workspace=st.sidebar.radio('Strategy workspace',['Pure arbitrage','Statistical arbitrage','Derivatives arbitrage'],index=1)
 if workspace=='Pure arbitrage':
     pure()
