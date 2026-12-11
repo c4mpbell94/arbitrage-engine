@@ -1,3 +1,4 @@
+from edge_display import usd_rate, usd_label, heatmap, table_routes
 from opportunity_log import safe_record
 import json
 import urllib.request
@@ -132,24 +133,28 @@ def render_dex():
         if not routes:
             st.info("No routes passed liquidity, reserve consistency and price impact checks."); return
         routes.sort(key=lambda r:r["net"],reverse=True)
+        for r in routes: r["net_usd"]=r["net"]*fx
         safe_record("DEX model",chain,token+"/"+quote,quote,budget,routes)
         best=routes[0]
         st.info(("UNVERIFIED POSITIVE SCENARIO — " if best["net"]>0 else "NO POSITIVE MODELLED EDGE — ")+best["buy"]+" → "+best["sell"])
         x,y,z=st.columns(3)
         x.metric("Buy on "+best["buy"],f"{best['buy_vwap']:,.6f} {quote}")
         y.metric("Sell on "+best["sell"],f"{best['sell_vwap']:,.6f} {quote}")
-        z.metric("Modelled net edge",f"{best['net']:+,.6f} {quote}",f"{best['return_bps']:+.2f} bps")
+        z.metric("Modelled net edge",usd_label(best["net_usd"]),f"{best['return_bps']/100:+.4f}%")
         st.caption(f"Matched quantity: {best['qty']:.8f} {token} · Swap fees included in effective prices")
         fig=go.Figure(go.Waterfall(measure=["absolute"]+["relative"]*6+["total"],x=["Gross spread","Pool impact","Buy fee","Sell fee","Slippage reserve","Gas","Other costs","Net edge"],y=[best["gross"],-best["depth"],-best["buy_fee"],-best["sell_fee"],-best["buffer"],-gas,-other,0],increasing={"marker":{"color":"#36B98A"}},decreasing={"marker":{"color":"#E16A75"}},totals={"marker":{"color":"#48B8D0"}}))
         fig.update_layout(height=340,margin=dict(l=10,r=10,t=20,b=10),yaxis_title=quote)
         st.plotly_chart(fig,use_container_width=True)
         st.subheader("All execution routes · ranked by modelled net edge")
         matrix=pd.DataFrame(index=list(books),columns=list(books),dtype=float)
-        for r in routes: matrix.loc[r["buy"],r["sell"]]=r["return_bps"]
-        heat=go.Figure(go.Heatmap(z=matrix.values,x=list(matrix.columns),y=list(matrix.index),colorscale="RdYlGn",zmid=0,colorbar=dict(title="Net bps")))
+        dollars=matrix.copy()
+        for r in routes:
+            matrix.loc[r["buy"],r["sell"]]=r["return_bps"]/100
+            dollars.loc[r["buy"],r["sell"]]=r["net_usd"]
+        heat=heatmap(matrix,dollars)
         heat.update_layout(height=420,xaxis_title="Sell pool",yaxis_title="Buy pool")
         st.plotly_chart(heat,use_container_width=True)
-        st.dataframe(pd.DataFrame(routes),hide_index=True)
+        st.dataframe(table_routes(routes),hide_index=True)
         st.subheader("Liquidity and price impact")
         fig=go.Figure()
         for label,(v,p,x,y,usd) in books.items():
@@ -215,7 +220,7 @@ def render_multichain():
             a,b,c=st.columns(3)
             a.metric("Buy on "+best["Buy"],f"{best['Buy price']:,.6f} {best['Quote']}")
             b.metric("Sell on "+best["Sell"],f"{best['Sell price']:,.6f} {best['Quote']}")
-            c.metric("Modelled net edge",f"${best['Modelled net USD']:+,.2f}",f"{best['Net bps']:+.2f} bps")
+            c.metric("Modelled net edge",f"${best['Modelled net USD']:+,.2f}",f"{best['Net bps']/100:+.4f}%")
             st.caption("Best ranked route · same chain · unverified scenario")
             st.subheader("Execution cost breakdown")
             fig=go.Figure(go.Waterfall(measure=["absolute"]+["relative"]*5+["total"],x=["Gross spread","Pool impact","Buy fee","Sell fee","Slippage reserve","Gas","Net edge"],y=[best["Gross USD"],-best["Impact USD"],-best["Buy fee USD"],-best["Sell fee USD"],-best["Slippage USD"],-best["Gas USD"],0],increasing={"marker":{"color":"#36B98A"}},decreasing={"marker":{"color":"#E16A75"}},totals={"marker":{"color":"#48B8D0"}}))
@@ -233,7 +238,8 @@ def render_multichain():
             labels=sorted(set(subset["Buy label"])|set(subset["Sell label"]))
             matrix=subset.pivot_table(index="Buy label",columns="Sell label",values="Net bps",aggfunc="max").reindex(index=labels,columns=labels)
             short={label:" | ".join(label.split(" | ")[:3])+" · "+label.split(" | ")[-1][:8]+"…"+label[-4:] for label in labels}
-            heat=go.Figure(go.Heatmap(z=matrix.values,x=labels,y=labels,colorscale="RdYlGn",zmid=0,colorbar=dict(title="Net bps"),hoverongaps=False,hovertemplate="Buy %{y}<br>Sell %{x}<br>Net %{z:.2f} bps<extra></extra>"))
+            dollars=subset.pivot_table(index="Buy label",columns="Sell label",values="Modelled net USD",aggfunc="max")
+            heat=heatmap(matrix/100,dollars)
             heat.update_layout(height=max(450,min(1100,24*len(labels)+180)),xaxis_title="Sell pool",yaxis_title="Buy pool",xaxis=dict(tickmode="array",tickvals=labels,ticktext=[short[l] for l in labels],tickangle=-60),yaxis=dict(tickmode="array",tickvals=labels,ticktext=[short[l] for l in labels],autorange="reversed"))
             st.caption(f"All {len(subset)} qualifying routes across {subset['Chain'].nunique()} networks and {len(labels)} chain/pair/pool combinations. Blank cells are incompatible or rejected routes, not zero profit. Zoom to inspect dense sections.")
             st.plotly_chart(heat,use_container_width=True)
@@ -247,7 +253,7 @@ def render_multichain():
             fig.update_layout(height=330,xaxis_title="Trade size (USD)",yaxis_title="Modelled reserve impact (%)")
             st.plotly_chart(fig,use_container_width=True)
             st.subheader("All execution routes · ranked by modelled net edge")
-            st.dataframe(df,hide_index=True)
+            st.dataframe(df.assign(**{"Net %":df["Net bps"]/100}).drop(columns=["Net bps"]),hide_index=True)
         else: st.info("No routes passed screening.")
         st.caption("Same-chain only. Assumed 500k EVM gas / 400k Solana compute units, two signatures, $2 L1 allowance on rollups, 10 bps extra reserve per leg. No executable quotes; no bridging.")
     scan()
