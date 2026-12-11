@@ -3,9 +3,14 @@ import pandas as pd
 import plotly.graph_objects as go
 from engine import backtest, synthetic, metrics
 from market_data import fetch_pair
+from live_monitor import render
 st.set_page_config(page_title='Arbitrage Engine',layout='wide')
 st.title('Arbitrage Engine')
-st.caption('Research terminal / two-asset walk-forward model')
+st.caption('v0.4 / Research terminal')
+page=st.sidebar.radio('Workspace',['Backtesting','Live monitor'])
+if page=='Live monitor':
+    render()
+    st.stop()
 with st.sidebar:
     st.header('Research parameters')
     mode=st.radio('Data source',['Yahoo Finance','CSV upload','Synthetic demo'])
@@ -16,7 +21,7 @@ with st.sidebar:
     file=st.file_uploader('Historical prices CSV (date, asset A, asset B)',type='csv')
     window=st.slider('Training window (observations)',60,504,252)
     entry=st.slider('Entry z-score',0.5,4.,2.,.25)
-    exit_z=st.slider('Exit z-score',0.,entry-.25,min(.25,entry-.25),.25)
+    exit_z=st.slider('Exit z-score',0.,entry-.25,min(.25,entry-.25),.25,key=f'exit_{entry}')
     cost=st.slider('Transaction cost (bps)',0.,50.,10.)
     refit=st.slider('Refit interval',1,63,21)
     run=st.button('Run backtest',type='primary')
@@ -51,8 +56,9 @@ m=metrics(r)
 for col,label,val in zip(st.columns(4),['Total return','Sharpe (zero RF)','Max drawdown','Sortino'],[f"{m['total_return']:.2%}",str(round(m['annualised_sharpe_zero_rf'],2)) if m['annualised_sharpe_zero_rf'] is not None else 'N/A',f"{m['max_drawdown']:.2%}",str(round(m['annualised_sortino_zero_target'],2)) if m['annualised_sortino_zero_target'] is not None else 'N/A']): col.metric(label,val)
 a,b,c=st.tabs(['Performance','Signals & prices','Model diagnostics'])
 with a:
-    st.subheader('Net equity curve'); st.line_chart(r.equity)
-    st.subheader('Drawdown'); st.area_chart(r.equity/r.equity.cummax().clip(lower=1)-1)
+    st.subheader('Net equity curve'); st.plotly_chart(go.Figure(go.Scatter(x=r.index,y=r.equity,mode='lines',name='Equity')).update_layout(yaxis_title='Growth of $1'),use_container_width=True)
+    if not r.turnover.gt(1e-10).any(): st.warning('No executed trades. Inspect cointegration p-values, half-life, hedge ratio and entry thresholds in Model diagnostics.')
+    st.subheader('Drawdown'); st.plotly_chart(go.Figure(go.Scatter(x=r.index,y=r.equity/r.equity.cummax().clip(lower=1)-1,fill='tozeroy')).update_layout(yaxis_tickformat='.1%'),use_container_width=True)
     st.caption('Costs include turnover-based transaction fees; financing, borrow and market impact are not modelled.')
 with b:
     st.subheader('Normalised asset prices'); st.line_chart(p/p.iloc[0]*100)
