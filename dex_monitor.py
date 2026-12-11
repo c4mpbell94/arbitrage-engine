@@ -41,7 +41,9 @@ def render_dex():
     quote=quotes[q]
     a,b=st.columns(2)
     budget=a.number_input("Buy notional ("+quote+")",min_value=0.000001,value=1000. if quote in ("USDC","USDT","DAI") else 0.1,format="%.6f",key="dex_budget_"+q)
-    minimum=b.number_input("Minimum reported liquidity (USD)",min_value=0,value=100000)
+    minimum=b.number_input("Minimum reported liquidity (USD)",min_value=10000,value=1000000,step=100000)
+    max_impact=st.number_input("Maximum modelled price impact per leg (%)",0.01,5.0,0.5,step=0.1)
+    max_gap=st.number_input("Maximum plausible raw price discrepancy (%)",0.1,20.0,3.0,step=0.5)
     venues=sorted({p.get("dexId","Unknown") for p in candidates if identity(p["quoteToken"]["address"])==q})
     selected=st.multiselect("Exchanges",venues,default=venues,key="dex_venues")
     with st.expander("Execution fees and assumptions"):
@@ -58,39 +60,57 @@ def render_dex():
         try: data=pools(chain,address)
         except Exception as e:
             st.warning("DEX data unavailable: "+type(e).__name__); return
-        books={}
+        books={}; rejected=0
         for p in data:
             try:
                 v=p["dexId"]; l=p["liquidity"]; price=float(p["priceNative"]); x=float(l["base"]); y=float(l["quote"]); usd=float(l["usd"])
                 if p["chainId"]!=CHAINS[chain] or identity(p["baseToken"]["address"])!=identity(address) or identity(p["quoteToken"]["address"])!=q or v not in selected: continue
                 if not all(math.isfinite(n) and n>0 for n in (price,x,y,usd)) or usd<minimum: continue
+                # Reserve-implied spot must agree with reported spot; reject inconsistent units.
+                implied=y/x
+                if abs(implied/price-1)>0.01 or budget/y*100>max_impact:
+                    rejected+=1
+                    continue
                 label=v+" · "+p["pairAddress"][:8]+"…"+p["pairAddress"][-4:]
                 books[label]=(v,price,x,y,usd)
             except (KeyError,TypeError,ValueError): continue
         books=dict(sorted(books.items(),key=lambda item:item[1][4],reverse=True)[:20])
         st.caption(f"{token}/{quote} · {len(books)} pools · top 20 by reported liquidity · retrieved {pd.Timestamp.now(tz='UTC').strftime('%H:%M:%S')} UTC")
-        routes=[]
+        routes=[]; rejected_routes=0
         for buy,sell in itertools.permutations(books,2):
             bv,bp,bx,by,_=books[buy]; sv,sp,sx,sy,_=books[sell]
+            # Reject extreme price discrepancies and size relative to either reserve.
+            if abs(sp/bp-1)*100>max_gap:
+                rejected_routes+=1
+                continue
             # Constant-product approximation, not a protocol-specific quote.
             bf=budget*fees[bv]/10000
             qty0=bx*budget/(by+budget)
             qty=bx*(budget-bf)/(by+budget-bf)
             if qty<=0: continue
+            buy_impact=budget/by*100
+            sell_impact=qty/sx*100
+            if max(buy_impact,sell_impact)>max_impact:
+                rejected_routes+=1
+                continue
             rev0=sy*qty/(sx+qty)
             rev=sy*(qty*(1-fees[sv]/10000))/(sx+qty*(1-fees[sv]/10000))
-            gross=budget*(sp/bp-1)
+            gross=budget*((sy/sx)/(by/bx)-1)
             depth=gross-(sy*qty0/(sx+qty0)-budget)
             buyfee=sy*qty0/(sx+qty0)-rev0
             sellfee=rev0-rev
             buffer=(budget+rev)*reserve/10000
             net=rev-budget-buffer-gas-other
-            routes.append(dict(buy=buy,sell=sell,qty=qty,buy_vwap=budget/qty,sell_vwap=rev/qty,gross=gross,depth=depth,buy_fee=buyfee,sell_fee=sellfee,buffer=buffer,gas=gas,other=other,net=net,return_bps=net/budget*10000))
+            if not math.isfinite(net) or net/budget*100>max_gap:
+                rejected_routes+=1
+                continue
+            routes.append(dict(buy_impact_pct=buy_impact,sell_impact_pct=sell_impact,buy=buy,sell=sell,qty=qty,buy_vwap=budget/qty,sell_vwap=rev/qty,gross=gross,depth=depth,buy_fee=buyfee,sell_fee=sellfee,buffer=buffer,gas=gas,other=other,net=net,return_bps=net/budget*10000))
+        st.caption(f"Rejected {rejected} pools for inconsistent reserves or buy impact; rejected {rejected_routes} routes for price discrepancy or impact limits.")
         if not routes:
-            st.info("At least two matching pools with reported reserves are required."); return
+            st.info("No routes passed liquidity, reserve consistency and price impact checks."); return
         routes.sort(key=lambda r:r["net"],reverse=True)
         best=routes[0]
-        st.info(("POSITIVE MODELLED EDGE — " if best["net"]>0 else "NO POSITIVE MODELLED EDGE — ")+best["buy"]+" → "+best["sell"])
+        st.info(("UNVERIFIED POSITIVE SCENARIO — " if best["net"]>0 else "NO POSITIVE MODELLED EDGE — ")+best["buy"]+" → "+best["sell"])
         x,y,z=st.columns(3)
         x.metric("Buy on "+best["buy"],f"{best['buy_vwap']:,.6f} {quote}")
         y.metric("Sell on "+best["sell"],f"{best['sell_vwap']:,.6f} {quote}")
@@ -115,5 +135,6 @@ def render_dex():
         fig.update_layout(height=330,xaxis_title="Buy notional ("+quote+")",yaxis_title="Modelled price impact (%)")
         st.plotly_chart(fig,use_container_width=True)
         st.dataframe(pd.DataFrame([{"Pool":k,"DEX":v,"Reported price":p,"Base reserve":x,"Quote reserve":y,"Liquidity USD":usd} for k,(v,p,x,y,usd) in books.items()]),hide_index=True)
+        if gas==0: st.warning("Gas cost is unset (zero); net edge excludes actual gas.")
         st.warning("Scenario only: pool curves, fees, gas, token taxes, freshness and executable quotes are unverified. Do not treat positive modelled edge as executable arbitrage. Same-chain identical token contracts only.")
     monitor()
