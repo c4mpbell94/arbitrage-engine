@@ -223,15 +223,15 @@ def render_multichain():
             fig.update_layout(height=300,yaxis_title="Best modelled net USD")
             st.plotly_chart(fig,use_container_width=True)
             st.subheader("Arbitrage heatmap")
-            chain=st.selectbox("Heatmap network",list(df["Chain"].unique()),key="multi_heat_chain")
-            subset=df[df["Chain"]==chain]
-            pair=st.selectbox("Heatmap pair",list(subset["Pair"].unique()),key="multi_heat_pair")
-            subset=subset[subset["Pair"]==pair].copy()
-            subset["Buy label"]=subset["Buy"]+" · "+subset["Buy pool"].str[:8]+"…"+subset["Buy pool"].str[-4:]
-            subset["Sell label"]=subset["Sell"]+" · "+subset["Sell pool"].str[:8]+"…"+subset["Sell pool"].str[-4:]
-            matrix=subset.pivot_table(index="Buy label",columns="Sell label",values="Net bps",aggfunc="max")
-            heat=go.Figure(go.Heatmap(z=matrix.values,x=list(matrix.columns),y=list(matrix.index),colorscale="RdYlGn",zmid=0,colorbar=dict(title="Net bps")))
-            heat.update_layout(height=420,xaxis_title="Sell pool",yaxis_title="Buy pool")
+            subset=df.copy()
+            subset["Buy label"]=subset["Chain"]+" | "+subset["Pair"]+" | "+subset["Buy"]+" | "+subset["Buy pool"]
+            subset["Sell label"]=subset["Chain"]+" | "+subset["Pair"]+" | "+subset["Sell"]+" | "+subset["Sell pool"]
+            labels=sorted(set(subset["Buy label"])|set(subset["Sell label"]))
+            matrix=subset.pivot_table(index="Buy label",columns="Sell label",values="Net bps",aggfunc="max").reindex(index=labels,columns=labels)
+            short={label:" | ".join(label.split(" | ")[:3])+" · "+label.split(" | ")[-1][:8]+"…"+label[-4:] for label in labels}
+            heat=go.Figure(go.Heatmap(z=matrix.values,x=labels,y=labels,colorscale="RdYlGn",zmid=0,colorbar=dict(title="Net bps"),hoverongaps=False,hovertemplate="Buy %{y}<br>Sell %{x}<br>Net %{z:.2f} bps<extra></extra>"))
+            heat.update_layout(height=max(450,min(1100,24*len(labels)+180)),xaxis_title="Sell pool",yaxis_title="Buy pool",xaxis=dict(tickmode="array",tickvals=labels,ticktext=[short[l] for l in labels],tickangle=-60),yaxis=dict(tickmode="array",tickvals=labels,ticktext=[short[l] for l in labels],autorange="reversed"))
+            st.caption(f"All {len(subset)} qualifying routes across {subset['Chain'].nunique()} networks and {len(labels)} chain/pair/pool combinations. Blank cells are incompatible or rejected routes, not zero profit. Zoom to inspect dense sections.")
             st.plotly_chart(heat,use_container_width=True)
             st.subheader("Liquidity and price impact · best route")
             sizes=[budget*i/10 for i in range(1,21)]
