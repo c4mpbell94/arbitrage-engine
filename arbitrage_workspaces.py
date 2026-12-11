@@ -1,56 +1,19 @@
 import streamlit as st
-from paper_dashboard import render_paper
-import pandas as pd
-import urllib.request
-import json
 import math
+from paper_dashboard import render_paper
 from research_visuals import cost_surface, option_surface
-import concurrent.futures
-
-def request(url):
-    req=urllib.request.Request(url,headers={"User-Agent":"ArbitrageEngine/0.5"})
-    with urllib.request.urlopen(req,timeout=8) as response:
-        return json.load(response)
-
-def coinbase():
-    d=request("https://api.exchange.coinbase.com/products/BTC-USD/ticker")
-    return float(d["bid"]),float(d["ask"]),d.get("time","")
-
-def kraken():
-    d=request("https://api.kraken.com/0/public/Ticker?pair=XBTUSD")
-    if d["error"]: raise ValueError("Kraken API error")
-    q=next(iter(d["result"].values()))
-    return float(q["b"][0]),float(q["a"][0]),"Not supplied by endpoint"
+from opportunity_monitor import render
 
 def pure():
     st.header("Pure arbitrage")
-    st.caption("BTC/USD cross-venue indicative quotes. Public endpoints; no orders.")
-    fee=st.number_input("Assumed taker fee per leg (bps)",0.,200.,40.)
-    slip=st.number_input("Additional slippage per leg (bps)",0.,100.,5.)
-    @st.fragment(run_every=15)
-    def monitor():
-        st.button("Refresh cross-venue quotes")
-        try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                a=pool.submit(coinbase); b=pool.submit(kraken)
-                quotes={"Coinbase":a.result(),"Kraken":b.result()}
-            st.dataframe(pd.DataFrame([{"Venue":k,"Bid":v[0],"Ask":v[1],"Source timestamp":v[2]} for k,v in quotes.items()]),hide_index=True)
-            rows=[]
-            for buy,sell in [("Coinbase","Kraken"),("Kraken","Coinbase")]:
-                ask=quotes[buy][1]; bid=quotes[sell][0]
-                if not all(math.isfinite(v) and v>0 for v in (ask,bid)): raise ValueError("Invalid quote")
-                net=bid-ask-(bid+ask)*(fee+slip)/10000
-                rows.append({"Buy":buy,"Sell":sell,"Gross USD/BTC":bid-ask,"Estimated net USD/BTC":net})
-            st.dataframe(pd.DataFrame(rows),hide_index=True)
-            st.caption("Retrieved UTC: "+pd.Timestamp.now(tz="UTC").isoformat())
-            st.warning("Indicative only: quotes are not synchronised, depth and inventory are unverified, fees are assumptions. No executable opportunity is confirmed.")
-        except Exception as e:
-            st.error("Public market data unavailable: "+type(e).__name__)
-    monitor()
-    render_paper()
-    cost_surface()
-    st.subheader("Triangular arbitrage")
-    st.info("Planned: executable three-leg order-book scanner.")
+    page=st.radio("Workspace view",["Opportunity scanner","Paper portfolio (BTC/USD)","Cost research"],horizontal=True)
+    if page=="Opportunity scanner":
+        render()
+    elif page=="Paper portfolio (BTC/USD)":
+        st.caption("Separate persistent BTC/USD worker; scanner selections do not change its configuration.")
+        render_paper()
+    else:
+        cost_surface()
 
 def derivatives():
     st.header("Derivatives arbitrage")
