@@ -3,13 +3,18 @@ import urllib.request
 import streamlit as st
 import pandas as pd
 import math
+from chain_gas import estimate
+import concurrent.futures
 
 TOKENS={
 "Ethereum":{"WETH":"0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2","WBTC":"0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599"},
 "Arbitrum":{"WETH":"0x82aF49447D8a07e3bd95BD0d56f35241523fBab1"},
 "Base":{"WETH":"0x4200000000000000000000000000000000000006"},
+"Optimism":{"WETH":"0x4200000000000000000000000000000000000006"},
+"Polygon":{"WETH":"0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619"},
+"Avalanche":{"WAVAX":"0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7"},
 "Solana":{"SOL":"So11111111111111111111111111111111111111112"}}
-CHAINS={"Ethereum":"ethereum","Arbitrum":"arbitrum","Base":"base","Solana":"solana"}
+CHAINS={"Ethereum":"ethereum","Arbitrum":"arbitrum","Base":"base","Solana":"solana","Optimism":"optimism","Polygon":"polygon","Avalanche":"avalanche"}
 
 @st.cache_data(ttl=30,show_spinner=False)
 def pools(chain,address):
@@ -23,6 +28,10 @@ import plotly.graph_objects as go
 def render_dex():
     st.header("Decentralised opportunity scanner")
     st.caption("Scenario estimates from reported pool prices and reserves. Not executable swap quotes.")
+    mode=st.radio("Scan scope",["All selected chains","Single chain"],horizontal=True)
+    if mode=="All selected chains":
+        render_multichain()
+        return
     a,b,c=st.columns(3)
     chain=a.selectbox("Blockchain",list(TOKENS))
     token=b.selectbox("Asset",list(TOKENS[chain]))
@@ -50,7 +59,9 @@ def render_dex():
         x,y=st.columns(2)
         fees={v:x.number_input(v+" assumed swap fee (bps)",0.,500.,30.,key="dex_fee_"+v) for v in selected}
         reserve=y.number_input("Slippage / MEV reserve per leg (bps)",0.,500.,10.)
-        gas=y.number_input("Total gas cost ("+quote+")",min_value=0.,value=0.,format="%.6f",key="dex_gas_"+q)
+        units=y.number_input("Total compute units / gas units for both legs",min_value=21000,value=400000 if chain=="Solana" else 500000,key="units_"+chain)
+        l1=y.number_input("Additional L1 data fee allowance (USD)",min_value=0.,value=2. if chain in ("Base","Optimism","Arbitrum") else 0.,key="l1_"+chain)
+        gas_extra=y.number_input("Extra gas allowance ("+quote+")",min_value=0.,value=0.,format="%.6f",key="dex_gas_"+q)
         other=y.number_input("Approval / other allocated costs ("+quote+")",min_value=0.,value=0.,format="%.6f",key="dex_other_"+q)
         st.caption("Enter actual estimated costs in quote units. Zero gas is not a verified fee. Constant-product scenario only; concentrated liquidity and stable-swap curves are not represented.")
     auto=st.checkbox("Auto-refresh every 30 seconds",value=True,key="dex_auto")
@@ -60,6 +71,17 @@ def render_dex():
         try: data=pools(chain,address)
         except Exception as e:
             st.warning("DEX data unavailable: "+type(e).__name__); return
+        try:
+            gas_usd,r,unit=estimate(chain,units,l1)
+            conversions=[float(p["priceUsd"])/float(p["priceNative"]) for p in data if p.get("quoteToken",{}).get("address") and identity(p["quoteToken"]["address"])==q and identity(p.get("baseToken",{}).get("address",""))==identity(address) and float(p.get("priceNative") or 0)>0 and float(p.get("priceUsd") or 0)>0]
+            import statistics
+            fx=statistics.median(conversions)
+            if not math.isfinite(fx) or fx<=0: raise ValueError()
+            gas=gas_usd/fx+gas_extra
+            st.caption(f"Current RPC rate: {r:.6g} {unit} · estimated two-leg gas: {gas:.6g} {quote} (assumed units and L1 allowance)")
+        except Exception:
+            st.warning("Gas rate or conversion unavailable; no net routes ranked.")
+            return
         books={}; rejected=0
         for p in data:
             try:
@@ -138,3 +160,47 @@ def render_dex():
         if gas==0: st.warning("Gas cost is unset (zero); net edge excludes actual gas.")
         st.warning("Scenario only: pool curves, fees, gas, token taxes, freshness and executable quotes are unverified. Do not treat positive modelled edge as executable arbitrage. Same-chain identical token contracts only.")
     monitor()
+
+def render_multichain():
+    selected=st.multiselect("Networks",list(TOKENS),default=list(TOKENS))
+    budget=st.number_input("Trade size (USD equivalent)",min_value=10.,value=1000.)
+    minimum=st.number_input("Minimum pool liquidity (USD)",min_value=10000,value=1000000,step=100000,key="multi_liq")
+    fee=st.number_input("Assumed swap fee per leg (bps)",0.,500.,30.,key="multi_fee")/10000
+    auto=st.checkbox("Auto-refresh every 60 seconds",value=True,key="multi_auto")
+    @st.fragment(run_every=60 if auto else None)
+    def scan():
+        st.button("Refresh network scan")
+        rows=[]; status=[]
+        for chain in selected:
+            try: gas,r,unit=estimate(chain,400000 if chain=="Solana" else 500000,2. if chain in ("Base","Optimism","Arbitrum") else 0.)
+            except Exception:
+                status.append({"Chain":chain,"Status":"Gas unavailable"}); continue
+            status.append({"Chain":chain,"Status":"Gas estimate available","Rate":r,"Unit":unit,"Estimated gas USD":gas})
+            for token,address in TOKENS[chain].items():
+                try: data=pools(chain,address)
+                except Exception: continue
+                groups={}
+                norm=lambda s:s if chain=="Solana" else s.lower()
+                for p in data:
+                    try:
+                        if p["chainId"]!=CHAINS[chain] or norm(p["baseToken"]["address"])!=norm(address): continue
+                        x=float(p["liquidity"]["base"]); y=float(p["liquidity"]["quote"]); usd=float(p["liquidity"]["usd"]); price=float(p["priceNative"]); fx=float(p["priceUsd"])/price
+                        if not all(math.isfinite(v) and v>0 for v in (x,y,usd,price,fx)) or usd<minimum or abs(y/x/price-1)>.01: continue
+                        groups.setdefault(norm(p["quoteToken"]["address"]),[]).append((p,x,y,fx))
+                    except (KeyError,ValueError,TypeError,ZeroDivisionError): continue
+                for group in groups.values():
+                    for (a,x,y,fx),(b,u,v,fx2) in itertools.permutations(group,2):
+                        if a["pairAddress"]==b["pairAddress"] or abs(fx/fx2-1)>.01 or abs((v/u)/(y/x)-1)>.03: continue
+                        n=budget/fx; qty=x*n*(1-fee)/(y+n*(1-fee))
+                        if max(n/y,qty/u)>.005: continue
+                        out=v*qty*(1-fee)/(u+qty*(1-fee))
+                        net=(out-n)*fx-gas-(out+n)*fx*.001
+                        if math.isfinite(net): rows.append({"Chain":chain,"Pair":token+"/"+a["quoteToken"]["symbol"],"Buy":a["dexId"],"Sell":b["dexId"],"Buy pool":a["pairAddress"],"Sell pool":b["pairAddress"],"Gas USD":gas,"Modelled net USD":net,"Net bps":net/budget*10000})
+        st.dataframe(pd.DataFrame(status),hide_index=True)
+        if rows:
+            df=pd.DataFrame(rows).sort_values("Modelled net USD",ascending=False)
+            st.metric("Best unverified scenario (USD)",f"{df.iloc[0]['Modelled net USD']:+.2f}")
+            st.dataframe(df,hide_index=True)
+        else: st.info("No routes passed screening.")
+        st.caption("Same-chain only. Assumed 500k EVM gas / 400k Solana compute units, two signatures, $2 L1 allowance on rollups, 10 bps extra reserve per leg. No executable quotes; no bridging.")
+    scan()
