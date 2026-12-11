@@ -1,3 +1,4 @@
+from edge_display import usd_rate, usd_label, heatmap, table_routes
 import os, sqlite3, json, math, hashlib
 from datetime import datetime, timezone
 import pandas as pd
@@ -50,13 +51,18 @@ def render_log():
         df=df[df.source.isin(source)].copy()
         if df.empty: return
         df["utc"]=pd.to_datetime(df.utc,utc=True)
+        df["Net %"]=df.bps/100
+        def historical_usd(row):
+            if row.currency=="USD": return row.net
+            return json.loads(row.details).get("net_usd")
+        df["Net USD"]=df.apply(historical_usd,axis=1)
         a,b,c=st.columns(3)
         a.metric("Logged observations",len(df))
-        b.metric("Best estimated edge",f"{df.bps.max():.2f} bps")
+        b.metric("Best estimated edge",f"{df['Net %'].max():.4f}%")
         c.metric("Latest detection (UTC)",df.utc.max().strftime("%H:%M:%S"))
-        fig=px.scatter(df,x="utc",y="bps",color="source",hover_data=["chain","pair","buy","sell","net","currency"],labels={"utc":"Detection time (UTC)","bps":"Estimated net edge (bps)"})
+        fig=px.scatter(df,x="utc",y="Net %",color="source",hover_data=["chain","pair","buy","sell","net","currency","Net USD"],labels={"utc":"Detection time (UTC)","Net %":"Estimated net edge (%)"})
         st.plotly_chart(fig,use_container_width=True)
-        st.dataframe(df.drop(columns=["id","details"]),hide_index=True)
+        st.dataframe(df.drop(columns=["id","details","bps"]),hide_index=True)
         st.download_button("Export observations CSV",df.to_csv(index=False),"opportunities.csv","text/csv")
         st.caption("Latest 10,000 observations. SQLite survives page changes but cloud storage may reset on redeploy. No external notifications or background scanner.")
     view()
