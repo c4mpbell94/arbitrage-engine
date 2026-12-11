@@ -17,39 +17,103 @@ def pools(chain,address):
     with urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"ArbitrageEngine/DEX"}),timeout=10) as r:
         return json.load(r)
 
+import itertools
+import plotly.graph_objects as go
+
 def render_dex():
-    st.subheader("Decentralised exchange discovery")
-    st.caption("Indicative pool prices from DEX Screener; not executable swap quotes.")
-    chain=st.selectbox("Blockchain",list(TOKENS))
-    token=st.selectbox("Token",list(TOKENS[chain]))
+    st.header("Decentralised opportunity scanner")
+    st.caption("Scenario estimates from reported pool prices and reserves. Not executable swap quotes.")
+    a,b,c=st.columns(3)
+    chain=a.selectbox("Blockchain",list(TOKENS))
+    token=b.selectbox("Asset",list(TOKENS[chain]))
     address=TOKENS[chain][token]
-    st.code(address)
-    minimum=st.number_input("Minimum reported pool liquidity (USD)",min_value=0,value=100000)
-    if st.button("Refresh DEX pools"): pools.clear()
-    try:
-        rows=[]
-        for p in pools(chain,address):
-            if p.get("chainId")!=CHAINS[chain]: continue
-            actual=p.get("baseToken",{}).get("address","")
-            if (actual.lower()!=address.lower() if chain!="Solana" else actual!=address): continue
-            price=float(p.get("priceNative") or 0)
-            usd=float(p.get("priceUsd") or 0)
-            liq=float((p.get("liquidity") or {}).get("usd") or 0)
-            if not all(math.isfinite(v) for v in (price,usd,liq)) or min(price,usd)<=0 or liq<minimum: continue
-            rows.append({"DEX":p.get("dexId"),"Pool":p.get("pairAddress"),"Quote":p.get("quoteToken",{}).get("symbol"),"Quote address":p.get("quoteToken",{}).get("address"),"Price in quote":price,"Indicative USD":usd,"Liquidity USD":liq})
-        if not rows:
-            st.info("No matching pools returned.")
-            return
-        df=pd.DataFrame(rows).sort_values("Liquidity USD",ascending=False)
-        st.dataframe(df,hide_index=True)
-        st.caption("Compare only identical quote-token contracts on the same chain.")
-        comparisons=[]
-        for quote,g in df.dropna(subset=["Quote address"]).groupby("Quote address"):
-            if len(g)<2: continue
-            low=g.loc[g["Price in quote"].idxmin()]; high=g.loc[g["Price in quote"].idxmax()]
-            comparisons.append({"Quote":low["Quote"],"Quote address":quote,"Low DEX":low["DEX"],"High DEX":high["DEX"],"Low pool":low["Pool"],"High pool":high["Pool"],"Indicative gap bps":(high["Price in quote"]/low["Price in quote"]-1)*10000})
-        if comparisons:
-            st.dataframe(pd.DataFrame(comparisons).sort_values("Indicative gap bps",ascending=False),hide_index=True)
-        st.warning("Discovery only: no executable arbitrage or net profit confirmed. Pool fees, price impact, gas, approvals, MEV, token taxes and quote freshness are not verified. Wrapped tokens are not interchangeable with native assets without conversion. No wallet or transactions.")
+    try: raw=pools(chain,address)
     except Exception as e:
         st.warning("DEX data unavailable: "+type(e).__name__)
+        return
+    def identity(s): return s if chain=="Solana" else s.lower()
+    candidates=[p for p in raw if p.get("chainId")==CHAINS[chain] and identity(p.get("baseToken",{}).get("address",""))==identity(address) and p.get("quoteToken",{}).get("address")]
+    quotes={identity(p["quoteToken"]["address"]):p["quoteToken"].get("symbol","Token") for p in candidates}
+    if not quotes:
+        st.info("No matching quote tokens.")
+        return
+    q=c.selectbox("Quote currency",list(quotes),format_func=lambda k:quotes[k]+" · "+k[:8]+"…")
+    quote=quotes[q]
+    a,b=st.columns(2)
+    budget=a.number_input("Buy notional ("+quote+")",min_value=0.000001,value=1000. if quote in ("USDC","USDT","DAI") else 0.1,format="%.6f",key="dex_budget_"+q)
+    minimum=b.number_input("Minimum reported liquidity (USD)",min_value=0,value=100000)
+    venues=sorted({p.get("dexId","Unknown") for p in candidates if identity(p["quoteToken"]["address"])==q})
+    selected=st.multiselect("Exchanges",venues,default=venues,key="dex_venues")
+    with st.expander("Execution fees and assumptions"):
+        x,y=st.columns(2)
+        fees={v:x.number_input(v+" assumed swap fee (bps)",0.,500.,30.,key="dex_fee_"+v) for v in selected}
+        reserve=y.number_input("Slippage / MEV reserve per leg (bps)",0.,500.,10.)
+        gas=y.number_input("Total gas cost ("+quote+")",min_value=0.,value=0.,format="%.6f",key="dex_gas_"+q)
+        other=y.number_input("Approval / other allocated costs ("+quote+")",min_value=0.,value=0.,format="%.6f",key="dex_other_"+q)
+        st.caption("Enter actual estimated costs in quote units. Zero gas is not a verified fee. Constant-product scenario only; concentrated liquidity and stable-swap curves are not represented.")
+    auto=st.checkbox("Auto-refresh every 30 seconds",value=True,key="dex_auto")
+    @st.fragment(run_every=30 if auto else None)
+    def monitor():
+        if st.button("Refresh pools"): pools.clear()
+        try: data=pools(chain,address)
+        except Exception as e:
+            st.warning("DEX data unavailable: "+type(e).__name__); return
+        books={}
+        for p in data:
+            try:
+                v=p["dexId"]; l=p["liquidity"]; price=float(p["priceNative"]); x=float(l["base"]); y=float(l["quote"]); usd=float(l["usd"])
+                if p["chainId"]!=CHAINS[chain] or identity(p["baseToken"]["address"])!=identity(address) or identity(p["quoteToken"]["address"])!=q or v not in selected: continue
+                if not all(math.isfinite(n) and n>0 for n in (price,x,y,usd)) or usd<minimum: continue
+                label=v+" · "+p["pairAddress"][:8]+"…"+p["pairAddress"][-4:]
+                books[label]=(v,price,x,y,usd)
+            except (KeyError,TypeError,ValueError): continue
+        books=dict(sorted(books.items(),key=lambda item:item[1][4],reverse=True)[:20])
+        st.caption(f"{token}/{quote} · {len(books)} pools · top 20 by reported liquidity · retrieved {pd.Timestamp.now(tz='UTC').strftime('%H:%M:%S')} UTC")
+        routes=[]
+        for buy,sell in itertools.permutations(books,2):
+            bv,bp,bx,by,_=books[buy]; sv,sp,sx,sy,_=books[sell]
+            # Constant-product approximation, not a protocol-specific quote.
+            bf=budget*fees[bv]/10000
+            qty0=bx*budget/(by+budget)
+            qty=bx*(budget-bf)/(by+budget-bf)
+            if qty<=0: continue
+            rev0=sy*qty/(sx+qty)
+            rev=sy*(qty*(1-fees[sv]/10000))/(sx+qty*(1-fees[sv]/10000))
+            gross=budget*(sp/bp-1)
+            depth=gross-(sy*qty0/(sx+qty0)-budget)
+            buyfee=sy*qty0/(sx+qty0)-rev0
+            sellfee=rev0-rev
+            buffer=(budget+rev)*reserve/10000
+            net=rev-budget-buffer-gas-other
+            routes.append(dict(buy=buy,sell=sell,qty=qty,buy_vwap=budget/qty,sell_vwap=rev/qty,gross=gross,depth=depth,buy_fee=buyfee,sell_fee=sellfee,buffer=buffer,gas=gas,other=other,net=net,return_bps=net/budget*10000))
+        if not routes:
+            st.info("At least two matching pools with reported reserves are required."); return
+        routes.sort(key=lambda r:r["net"],reverse=True)
+        best=routes[0]
+        st.info(("POSITIVE MODELLED EDGE — " if best["net"]>0 else "NO POSITIVE MODELLED EDGE — ")+best["buy"]+" → "+best["sell"])
+        x,y,z=st.columns(3)
+        x.metric("Buy on "+best["buy"],f"{best['buy_vwap']:,.6f} {quote}")
+        y.metric("Sell on "+best["sell"],f"{best['sell_vwap']:,.6f} {quote}")
+        z.metric("Modelled net edge",f"{best['net']:+,.6f} {quote}",f"{best['return_bps']:+.2f} bps")
+        st.caption(f"Matched quantity: {best['qty']:.8f} {token} · Swap fees included in effective prices")
+        fig=go.Figure(go.Waterfall(measure=["absolute"]+["relative"]*6+["total"],x=["Gross spread","Pool impact","Buy fee","Sell fee","Slippage reserve","Gas","Other costs","Net edge"],y=[best["gross"],-best["depth"],-best["buy_fee"],-best["sell_fee"],-best["buffer"],-gas,-other,0],increasing={"marker":{"color":"#36B98A"}},decreasing={"marker":{"color":"#E16A75"}},totals={"marker":{"color":"#48B8D0"}}))
+        fig.update_layout(height=340,margin=dict(l=10,r=10,t=20,b=10),yaxis_title=quote)
+        st.plotly_chart(fig,use_container_width=True)
+        st.subheader("All execution routes · ranked by modelled net edge")
+        matrix=pd.DataFrame(index=list(books),columns=list(books),dtype=float)
+        for r in routes: matrix.loc[r["buy"],r["sell"]]=r["return_bps"]
+        heat=go.Figure(go.Heatmap(z=matrix.values,x=list(matrix.columns),y=list(matrix.index),colorscale="RdYlGn",zmid=0,colorbar=dict(title="Net bps")))
+        heat.update_layout(height=420,xaxis_title="Sell pool",yaxis_title="Buy pool")
+        st.plotly_chart(heat,use_container_width=True)
+        st.dataframe(pd.DataFrame(routes),hide_index=True)
+        st.subheader("Liquidity and price impact")
+        fig=go.Figure()
+        for label,(v,p,x,y,usd) in books.items():
+            sizes=[budget*i/10 for i in range(1,21)]
+            impact=[s/y*100 for s in sizes]
+            fig.add_scatter(x=sizes,y=impact,name=label,mode="lines")
+        fig.update_layout(height=330,xaxis_title="Buy notional ("+quote+")",yaxis_title="Modelled price impact (%)")
+        st.plotly_chart(fig,use_container_width=True)
+        st.dataframe(pd.DataFrame([{"Pool":k,"DEX":v,"Reported price":p,"Base reserve":x,"Quote reserve":y,"Liquidity USD":usd} for k,(v,p,x,y,usd) in books.items()]),hide_index=True)
+        st.warning("Scenario only: pool curves, fees, gas, token taxes, freshness and executable quotes are unverified. Do not treat positive modelled edge as executable arbitrage. Same-chain identical token contracts only.")
+    monitor()
