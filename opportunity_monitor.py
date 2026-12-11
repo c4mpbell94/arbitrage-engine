@@ -1,3 +1,4 @@
+from opportunity_log import safe_record
 import concurrent.futures
 import itertools
 import ccxt
@@ -115,6 +116,7 @@ def render():
             if not routes:
                 st.warning("No sufficiently recent, aligned books with enough depth for this notional.")
                 return
+            safe_record("CEX order book","",base+"/"+quote,quote,budget,routes)
             best=max(routes,key=lambda r:r["net"])
             if best["net"]>0: st.success("POSITIVE ESTIMATED EDGE — "+best["buy"]+" → "+best["sell"])
             else: st.info("NO PROFITABLE ROUTE AFTER ASSUMED COSTS")
