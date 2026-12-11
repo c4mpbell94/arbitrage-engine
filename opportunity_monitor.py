@@ -1,4 +1,9 @@
 import concurrent.futures
+import itertools
+import ccxt
+
+VENUES={'Coinbase':'coinbaseexchange','Kraken':'kraken','Binance':'binance','OKX':'okx','Bybit':'bybit','Bitstamp':'bitstamp','Gemini':'gemini','KuCoin':'kucoin','Bitfinex':'bitfinex','Gate.io':'gate','MEXC':'mexc','Crypto.com':'cryptocom','BTC Markets':'btcmarkets','Independent Reserve':'independentreserve'}
+
 import math
 import time
 import urllib.request
@@ -12,15 +17,23 @@ def get(url):
     with urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"ArbitrageEngine/0.8"}),timeout=6) as r:
         return json.load(r)
 
+@st.cache_resource(ttl=3600)
+def exchange(venue):
+    e=getattr(ccxt,VENUES[venue])({'enableRateLimit':True,'timeout':8000,'options':{'defaultType':'spot'}})
+    e.load_markets()
+    return e
+
+@st.cache_data(ttl=8,show_spinner=False)
 def book(venue,base,quote):
     start=time.monotonic()
-    if venue=="Coinbase":
-        d=get("https://api.exchange.coinbase.com/products/"+base+"-"+quote+"/book?level=2")
-    else:
-        pair=("XBT" if base=="BTC" else base)+quote
-        d=get("https://api.kraken.com/0/public/Depth?"+urllib.parse.urlencode({"pair":pair,"count":100}))
-        if d["error"]: raise ValueError("Pair unavailable")
-        d=next(iter(d["result"].values()))
+    e=exchange(venue)
+    symbol=base+"/"+quote
+    m=e.markets.get(symbol)
+    if not m or not m.get("spot") or m.get("active") is False: raise ValueError("Spot pair unavailable")
+    start=time.monotonic()
+    d=e.fetch_order_book(symbol)
+    timestamp=d.get("timestamp")
+    if timestamp and abs(time.time()*1000-timestamp)>15000: raise ValueError("Stale exchange timestamp")
     out={}
     for side in ("bids","asks"):
         levels=[(float(x[0]),float(x[1])) for x in d[side]]
@@ -61,11 +74,15 @@ def render():
     st.header("Cross-exchange opportunity scanner")
     a,b,c=st.columns(3)
     base=a.selectbox("Asset",["BTC","ETH","SOL","XRP","ADA","DOGE","LINK","AVAX","LTC","BCH","DOT"])
-    quote=b.selectbox("Quote currency",["USD","EUR","USDC","USDT","BTC"] if base!="BTC" else ["USD","EUR","USDC","USDT"])
+    quote=b.selectbox("Quote currency",["USD","EUR","AUD","USDC","USDT","BTC"] if base!="BTC" else ["USD","EUR","AUD","USDC","USDT"])
     budget=c.number_input("Buy notional ("+quote+")",min_value=0.000001,value=0.01 if quote=="BTC" else 1000.,format="%.6f",key="budget_"+quote)
+    selected=st.multiselect("Exchanges",list(VENUES),default=list(VENUES))
+    if len(selected)<2:
+        st.info("Select at least two exchanges.")
+        return
     with st.expander("Execution fees and assumptions",expanded=False):
         x,y=st.columns(2)
-        fees={"Coinbase":x.number_input("Coinbase taker fee (bps)",0.,500.,60.),"Kraken":y.number_input("Kraken taker fee (bps)",0.,500.,40.)}
+        fees={v:(x if i%2==0 else y).number_input(v+" taker fee (bps)",0.,500.,60. if v=="Coinbase" else 40.,key="fee_"+v) for i,v in enumerate(selected)}
         reserve=x.number_input("Latency / extra slippage reserve per leg (bps)",0.,500.,5.)
         transfer=y.number_input("Allocated withdrawal / network cost ("+quote+")",min_value=0.,value=0.,format="%.6f",key="transfer_"+quote)
         rebalance=x.number_input("Other rebalancing / conversion costs ("+quote+")",min_value=0.,value=0.,format="%.6f",key="rebalance_"+quote)
@@ -75,15 +92,28 @@ def render():
     def monitor():
         st.button("Refresh order books")
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
                 jobs={v:pool.submit(book,v,base,quote) for v in fees}
-                books={v:f.result() for v,f in jobs.items()}
-            stamps=[b["received"] for b in books.values()]
-            if max(stamps)-min(stamps)>1.5 or time.monotonic()-min(stamps)>2: raise ValueError("Snapshots too far apart")
-            routes=[r for buy,sell in [("Coinbase","Kraken"),("Kraken","Coinbase")] if (r:=route(books,buy,sell,budget,fees,reserve,transfer+rebalance)) is not None]
+                books={}; failures={}
+                for v,f in jobs.items():
+                    try: books[v]=f.result()
+                    except Exception as exc: failures[v]=type(exc).__name__
+            st.caption(f"{len(books)} / {len(selected)} venues returned books")
+            if failures:
+                with st.expander("Unavailable venues"): st.write(failures)
+            if len(books)<2:
+                st.warning("Fewer than two venues available for this pair.")
+                return
+            routes=[]
+            for buy,sell in itertools.permutations(books,2):
+                stamps=[books[v]["received"] for v in (buy,sell)]
+                if max(stamps)-min(stamps)>2 or time.monotonic()-min(stamps)>12: continue
+                r=route(books,buy,sell,budget,fees,reserve,transfer+rebalance)
+                if r is not None: routes.append(r)
+            routes.sort(key=lambda r:r["net"],reverse=True)
             st.caption(f"{base}/{quote} · Retrieved {pd.Timestamp.now(tz='UTC').strftime('%H:%M:%S')} UTC · public snapshots")
             if not routes:
-                st.warning("Insufficient displayed depth for selected notional.")
+                st.warning("No sufficiently recent, aligned books with enough depth for this notional.")
                 return
             best=max(routes,key=lambda r:r["net"])
             if best["net"]>0: st.success("POSITIVE ESTIMATED EDGE — "+best["buy"]+" → "+best["sell"])
@@ -96,7 +126,12 @@ def render():
             fig=go.Figure(go.Waterfall(measure=["absolute"]+["relative"]*5+["total"],x=["Gross spread","Book slippage","Buy fee","Sell fee","Latency reserve","Other costs","Net edge"],y=[best["gross"],-best["depth"],-best["buy_fee"],-best["sell_fee"],-best["buffer"],-best["fixed"],0],increasing={"marker":{"color":"#36B98A"}},decreasing={"marker":{"color":"#E16A75"}},totals={"marker":{"color":"#48B8D0"}}))
             fig.update_layout(height=340,margin=dict(l=10,r=10,t=20,b=10),yaxis_title=quote)
             st.plotly_chart(fig,use_container_width=True)
-            st.subheader("All execution routes")
+            st.subheader("All execution routes · ranked by net edge")
+            matrix=pd.DataFrame(index=list(books),columns=list(books),dtype=float)
+            for r in routes: matrix.loc[r["buy"],r["sell"]]=r["return_bps"]
+            heat=go.Figure(go.Heatmap(z=matrix.values,x=list(matrix.columns),y=list(matrix.index),colorscale="RdYlGn",zmid=0,colorbar=dict(title="Net bps"),hovertemplate="Buy %{y}<br>Sell %{x}<br>Net %{z:.2f} bps<extra></extra>"))
+            heat.update_layout(height=420,xaxis_title="Sell venue",yaxis_title="Buy venue")
+            st.plotly_chart(heat,use_container_width=True)
             st.dataframe(pd.DataFrame(routes)[["buy","sell","qty","buy_vwap","sell_vwap","gross","depth","buy_fee","sell_fee","buffer","fixed","net","return_bps"]],hide_index=True)
             st.subheader("Order book comparison")
             st.dataframe(pd.DataFrame([{"Exchange":v,"Best bid":b["bids"][0][0],"Best ask":b["asks"][0][0],"Bid levels":len(b["bids"]),"Ask levels":len(b["asks"])} for v,b in books.items()]),hide_index=True)
