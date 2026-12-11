@@ -5,9 +5,11 @@ from engine import backtest, synthetic, metrics
 from market_data import fetch_pair
 from live_monitor import render
 from arbitrage_workspaces import pure, derivatives
+from research_visuals import style, sensitivity
 st.set_page_config(page_title='Arbitrage Engine',layout='wide')
-st.title('Arbitrage Engine')
-st.caption('v0.5 / Research terminal')
+style()
+st.title('ARBITRAGE ENGINE')
+st.caption('v0.6 / Quantitative research terminal')
 workspace=st.sidebar.radio('Strategy workspace',['Pure arbitrage','Statistical arbitrage','Derivatives arbitrage'],index=1)
 if workspace=='Pure arbitrage':
     pure()
@@ -53,6 +55,8 @@ try:
         p=p.astype(float).dropna().sort_index()
         r=calculate(p,window,entry,exit_z,cost,refit)
         st.session_state.result=(p,r,entry,exit_z,source)
+        st.session_state.research_params=(window,refit,cost,exit_z)
+        st.session_state.pop('surface_result',None)
     p,r,e,x,source=st.session_state.result
     if source=='Synthetic demo': st.warning('Synthetic demo — not market evidence.')
     st.caption(f'{p.columns[0]} / {p.columns[1]} | Latest observation: {p.index[-1]} | {len(p)} aligned observations')
@@ -62,7 +66,7 @@ except Exception as exc:
 st.caption(f'Displayed run: {source}. Press Run backtest to apply changes. Refresh market data forces a new download.')
 m=metrics(r)
 for col,label,val in zip(st.columns(4),['Total return','Sharpe (zero RF)','Max drawdown','Sortino'],[f"{m['total_return']:.2%}",str(round(m['annualised_sharpe_zero_rf'],2)) if m['annualised_sharpe_zero_rf'] is not None else 'N/A',f"{m['max_drawdown']:.2%}",str(round(m['annualised_sortino_zero_target'],2)) if m['annualised_sortino_zero_target'] is not None else 'N/A']): col.metric(label,val)
-a,b,c=st.tabs(['Performance','Signals & prices','Model diagnostics'])
+a,b,c,d=st.tabs(['Performance','Signals & prices','Model diagnostics','3D research'])
 with a:
     st.subheader('Net equity curve'); st.plotly_chart(go.Figure(go.Scatter(x=r.index,y=r.equity,mode='lines',name='Equity')).update_layout(yaxis_title='Growth of $1'),use_container_width=True)
     if not r.turnover.gt(1e-10).any(): st.warning('No executed trades. Inspect cointegration p-values, half-life, hedge ratio and entry thresholds in Model diagnostics.')
@@ -82,3 +86,6 @@ with c:
     for field in ['beta','pvalue','half_life','turnover','cost']:
         st.subheader(field.replace('_',' ').title()); st.line_chart(r[field])
     st.dataframe(r.tail(100)); st.download_button('Export backtest CSV',r.to_csv(),'backtest.csv','text/csv')
+
+with d:
+    sensitivity(p,*st.session_state.get('research_params',(window,refit,cost,exit_z)))
