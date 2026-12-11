@@ -1,4 +1,5 @@
 import streamlit as st
+from paper_dashboard import render_paper
 import pandas as pd
 import urllib.request
 import json
@@ -46,6 +47,7 @@ def pure():
         except Exception as e:
             st.error("Public market data unavailable: "+type(e).__name__)
     monitor()
+    render_paper()
     cost_surface()
     st.subheader("Triangular arbitrage")
     st.info("Planned: executable three-leg order-book scanner.")
