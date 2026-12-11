@@ -1,3 +1,4 @@
+from edge_display import usd_rate, usd_label, heatmap, table_routes
 from opportunity_log import safe_record
 import concurrent.futures
 import itertools
@@ -116,6 +117,8 @@ def render():
             if not routes:
                 st.warning("No sufficiently recent, aligned books with enough depth for this notional.")
                 return
+            fx=usd_rate(quote)
+            for r in routes: r["net_usd"]=r["net"]*fx if fx is not None else None
             safe_record("CEX order book","",base+"/"+quote,quote,budget,routes)
             best=max(routes,key=lambda r:r["net"])
             if best["net"]>0: st.success("POSITIVE ESTIMATED EDGE — "+best["buy"]+" → "+best["sell"])
@@ -123,18 +126,21 @@ def render():
             x,y,z=st.columns(3)
             x.metric("Buy on "+best["buy"],f"{best['buy_vwap']:,.6f} {quote}")
             y.metric("Sell on "+best["sell"],f"{best['sell_vwap']:,.6f} {quote}")
-            z.metric("Estimated net edge",f"{best['net']:+,.6f} {quote}",f"{best['return_bps']:+.2f} bps")
+            z.metric("Estimated net edge",usd_label(best["net_usd"]),f"{best['return_bps']/100:+.4f}%")
             st.caption(f"Matched quantity: {best['qty']:.8f} {base} · Buy notional excludes buy fee · Required cash: {budget+best['buy_fee']:,.6f} {quote}")
             fig=go.Figure(go.Waterfall(measure=["absolute"]+["relative"]*5+["total"],x=["Gross spread","Book slippage","Buy fee","Sell fee","Latency reserve","Other costs","Net edge"],y=[best["gross"],-best["depth"],-best["buy_fee"],-best["sell_fee"],-best["buffer"],-best["fixed"],0],increasing={"marker":{"color":"#36B98A"}},decreasing={"marker":{"color":"#E16A75"}},totals={"marker":{"color":"#48B8D0"}}))
             fig.update_layout(height=340,margin=dict(l=10,r=10,t=20,b=10),yaxis_title=quote)
             st.plotly_chart(fig,use_container_width=True)
             st.subheader("All execution routes · ranked by net edge")
             matrix=pd.DataFrame(index=list(books),columns=list(books),dtype=float)
-            for r in routes: matrix.loc[r["buy"],r["sell"]]=r["return_bps"]
-            heat=go.Figure(go.Heatmap(z=matrix.values,x=list(matrix.columns),y=list(matrix.index),colorscale="RdYlGn",zmid=0,colorbar=dict(title="Net bps"),hovertemplate="Buy %{y}<br>Sell %{x}<br>Net %{z:.2f} bps<extra></extra>"))
+            dollars=matrix.copy()
+            for r in routes:
+                matrix.loc[r["buy"],r["sell"]]=r["return_bps"]/100
+                dollars.loc[r["buy"],r["sell"]]=r["net_usd"]
+            heat=heatmap(matrix,dollars)
             heat.update_layout(height=420,xaxis_title="Sell venue",yaxis_title="Buy venue")
             st.plotly_chart(heat,use_container_width=True)
-            st.dataframe(pd.DataFrame(routes)[["buy","sell","qty","buy_vwap","sell_vwap","gross","depth","buy_fee","sell_fee","buffer","fixed","net","return_bps"]],hide_index=True)
+            st.dataframe(table_routes(routes),hide_index=True)
             st.subheader("Order book comparison")
             st.dataframe(pd.DataFrame([{"Exchange":v,"Best bid":b["bids"][0][0],"Best ask":b["asks"][0][0],"Bid levels":len(b["bids"]),"Ask levels":len(b["asks"])} for v,b in books.items()]),hide_index=True)
             fig=go.Figure()
