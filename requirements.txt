@@ -7,3 +7,5 @@ yfinance>=0.2.54
 scipy
 
 ccxt>=4.4
+
+websocket-client>=1.8
