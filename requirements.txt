@@ -5,3 +5,5 @@ streamlit
 plotly
 yfinance>=0.2.54
 scipy
+
+ccxt>=4.4
