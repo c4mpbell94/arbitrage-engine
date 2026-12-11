@@ -1,3 +1,4 @@
+from opportunity_log import safe_record
 import json
 import urllib.request
 import streamlit as st
@@ -131,6 +132,7 @@ def render_dex():
         if not routes:
             st.info("No routes passed liquidity, reserve consistency and price impact checks."); return
         routes.sort(key=lambda r:r["net"],reverse=True)
+        safe_record("DEX model",chain,token+"/"+quote,quote,budget,routes)
         best=routes[0]
         st.info(("UNVERIFIED POSITIVE SCENARIO — " if best["net"]>0 else "NO POSITIVE MODELLED EDGE — ")+best["buy"]+" → "+best["sell"])
         x,y,z=st.columns(3)
@@ -206,6 +208,8 @@ def render_multichain():
         st.dataframe(pd.DataFrame(status),hide_index=True)
         if rows:
             df=pd.DataFrame(rows).sort_values("Modelled net USD",ascending=False)
+            for (network,pair),group in df.groupby(["Chain","Pair"]):
+                safe_record("DEX model",network,pair,"USD",budget,[dict(r,net=r["Modelled net USD"],return_bps=r["Net bps"],buy=r["Buy"]+" "+r["Buy pool"],sell=r["Sell"]+" "+r["Sell pool"]) for r in group.to_dict("records")])
             best=df.iloc[0]
             st.info(("POSITIVE MODELLED EDGE — " if best["Modelled net USD"]>0 else "NO POSITIVE MODELLED EDGE — ")+str(best["Chain"])+" · "+str(best["Pair"]))
             a,b,c=st.columns(3)
