@@ -1,3 +1,4 @@
+from opportunity_log import render_log
 import streamlit as st
 import math
 from paper_dashboard import render_paper
@@ -7,11 +8,13 @@ from dex_monitor import render_dex
 
 def pure():
     st.header("Pure arbitrage")
-    page=st.radio("Workspace view",["Opportunity scanner","DEX discovery","Paper portfolio (BTC/USD)","Cost research"],horizontal=True)
+    page=st.radio("Workspace view",["Opportunity scanner","DEX discovery","Opportunity log","Paper portfolio (BTC/USD)","Cost research"],horizontal=True)
     if page=="Opportunity scanner":
         render()
     elif page=="DEX discovery":
         render_dex()
+    elif page=="Opportunity log":
+        render_log()
     elif page=="Paper portfolio (BTC/USD)":
         st.caption("Separate persistent BTC/USD worker; scanner selections do not change its configuration.")
         render_paper()
