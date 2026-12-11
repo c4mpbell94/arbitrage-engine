@@ -4,10 +4,11 @@ import urllib.request
 import urllib.parse
 import streamlit as st
 import pandas as pd
+from quote_stream import render_stream
 
 def render():
     st.header("Live market monitor")
-    st.caption("Alpaca IEX quotes · polling · paper account only · no order execution")
+    st.caption("Alpaca streaming quotes · paper account only · no order execution")
     try:
         key=st.secrets["ALPACA_API_KEY"]
         secret=st.secrets["ALPACA_SECRET_KEY"]
@@ -20,6 +21,10 @@ def render():
     entered=st.text_input("Dashboard password",type="password",key="live_password")
     if not hmac.compare_digest(entered.encode(),password.encode()):
         st.info("Owner authentication required.")
+        return
+    view=st.radio('Live view',['Streaming pair','Paper account / REST snapshot'],horizontal=True)
+    if view=='Streaming pair':
+        render_stream(key,secret)
         return
     def get(base,path,params=None):
         url=base+path
