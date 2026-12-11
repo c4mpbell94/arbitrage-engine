@@ -51,3 +51,7 @@ python -m streamlit run app.py
 Market data: Yahoo Finance, adjusted daily closes. Not a streaming feed.
 
 Research prototype only. Borrow fees, financing, market impact and terminal liquidation are not modelled. Synthetic demonstrations are not evidence of market profitability.
+
+## Pure arbitrage paper worker
+
+Run `python paper_engine.py --db paper.sqlite3` alongside Streamlit on the same persistent host. Public BTC/USD order books from Coinbase and Kraken; assumed taker fees 60/40 bps, 500 ms additional latency, $1,000 maximum buy notional. Configurable via `--help`. SQLite stores inventory, simulated fills and marked equity. Use one worker per database. No actual orders. Paired fills assume both legs can execute; partial-leg risk, exchange-side snapshot age, queue position, rebalancing and market impact beyond displayed depth are not modelled. Streamlit Community Cloud does not provide an always-on worker or shared database with an external host. Keep database files outside Git.
