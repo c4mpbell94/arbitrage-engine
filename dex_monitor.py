@@ -195,11 +195,54 @@ def render_multichain():
                         if max(n/y,qty/u)>.005: continue
                         out=v*qty*(1-fee)/(u+qty*(1-fee))
                         net=(out-n)*fx-gas-(out+n)*fx*.001
-                        if math.isfinite(net): rows.append({"Chain":chain,"Pair":token+"/"+a["quoteToken"]["symbol"],"Buy":a["dexId"],"Sell":b["dexId"],"Buy pool":a["pairAddress"],"Sell pool":b["pairAddress"],"Gas USD":gas,"Modelled net USD":net,"Net bps":net/budget*10000})
+                        gross=budget*((v/u)/(y/x)-1)
+                        qty0=x*n/(y+n)
+                        out0=v*qty0/(u+qty0)
+                        out1=v*qty/(u+qty)
+                        impact=gross-(out0-n)*fx
+                        buyfee=(out0-out1)*fx
+                        sellfee=(out1-out)*fx
+                        if math.isfinite(net): rows.append({"Gross USD":gross,"Impact USD":impact,"Buy fee USD":buyfee,"Sell fee USD":sellfee,"Slippage USD":(out+n)*fx*.001,"Buy price":n/qty,"Sell price":out/qty,"Quote":a["quoteToken"]["symbol"],"Quantity":qty,"Buy reserve USD":y*fx,"Sell reserve base":u,"Buy impact %":n/y*100,"Sell impact %":qty/u*100,"Chain":chain,"Pair":token+"/"+a["quoteToken"]["symbol"],"Buy":a["dexId"],"Sell":b["dexId"],"Buy pool":a["pairAddress"],"Sell pool":b["pairAddress"],"Gas USD":gas,"Modelled net USD":net,"Net bps":net/budget*10000})
         st.dataframe(pd.DataFrame(status),hide_index=True)
         if rows:
             df=pd.DataFrame(rows).sort_values("Modelled net USD",ascending=False)
-            st.metric("Best unverified scenario (USD)",f"{df.iloc[0]['Modelled net USD']:+.2f}")
+            best=df.iloc[0]
+            st.info(("POSITIVE MODELLED EDGE — " if best["Modelled net USD"]>0 else "NO POSITIVE MODELLED EDGE — ")+str(best["Chain"])+" · "+str(best["Pair"]))
+            a,b,c=st.columns(3)
+            a.metric("Buy on "+best["Buy"],f"{best['Buy price']:,.6f} {best['Quote']}")
+            b.metric("Sell on "+best["Sell"],f"{best['Sell price']:,.6f} {best['Quote']}")
+            c.metric("Modelled net edge",f"${best['Modelled net USD']:+,.2f}",f"{best['Net bps']:+.2f} bps")
+            st.caption("Best ranked route · same chain · unverified scenario")
+            st.subheader("Execution cost breakdown")
+            fig=go.Figure(go.Waterfall(measure=["absolute"]+["relative"]*5+["total"],x=["Gross spread","Pool impact","Buy fee","Sell fee","Slippage reserve","Gas","Net edge"],y=[best["Gross USD"],-best["Impact USD"],-best["Buy fee USD"],-best["Sell fee USD"],-best["Slippage USD"],-best["Gas USD"],0],increasing={"marker":{"color":"#36B98A"}},decreasing={"marker":{"color":"#E16A75"}},totals={"marker":{"color":"#48B8D0"}}))
+            fig.update_layout(height=340,margin=dict(l=10,r=10,t=20,b=10),yaxis_title="USD")
+            st.plotly_chart(fig,use_container_width=True)
+            st.subheader("Network opportunity comparison")
+            leaders=df.groupby("Chain",as_index=False)["Modelled net USD"].max().sort_values("Modelled net USD",ascending=False)
+            fig=go.Figure(go.Bar(x=leaders["Chain"],y=leaders["Modelled net USD"],marker_color=["#36B98A" if v>0 else "#E16A75" for v in leaders["Modelled net USD"]]))
+            fig.update_layout(height=300,yaxis_title="Best modelled net USD")
+            st.plotly_chart(fig,use_container_width=True)
+            st.subheader("Arbitrage heatmap")
+            chain=st.selectbox("Heatmap network",list(df["Chain"].unique()),key="multi_heat_chain")
+            subset=df[df["Chain"]==chain]
+            pair=st.selectbox("Heatmap pair",list(subset["Pair"].unique()),key="multi_heat_pair")
+            subset=subset[subset["Pair"]==pair].copy()
+            subset["Buy label"]=subset["Buy"]+" · "+subset["Buy pool"].str[:8]+"…"+subset["Buy pool"].str[-4:]
+            subset["Sell label"]=subset["Sell"]+" · "+subset["Sell pool"].str[:8]+"…"+subset["Sell pool"].str[-4:]
+            matrix=subset.pivot_table(index="Buy label",columns="Sell label",values="Net bps",aggfunc="max")
+            heat=go.Figure(go.Heatmap(z=matrix.values,x=list(matrix.columns),y=list(matrix.index),colorscale="RdYlGn",zmid=0,colorbar=dict(title="Net bps")))
+            heat.update_layout(height=420,xaxis_title="Sell pool",yaxis_title="Buy pool")
+            st.plotly_chart(heat,use_container_width=True)
+            st.subheader("Liquidity and price impact · best route")
+            sizes=[budget*i/10 for i in range(1,21)]
+            fig=go.Figure()
+            fig.add_scatter(x=sizes,y=[s/best["Buy reserve USD"]*100 for s in sizes],name="Buy pool",mode="lines")
+            # Recompute matched base amount using the observed effective buy price and reserve.
+            ratio=best["Buy impact %"]/100
+            fig.add_scatter(x=sizes,y=[best["Sell impact %"]*(s/budget)*(1+ratio*(1-fee))/(1+ratio*(1-fee)*s/budget) for s in sizes],name="Sell pool",mode="lines")
+            fig.update_layout(height=330,xaxis_title="Trade size (USD)",yaxis_title="Modelled reserve impact (%)")
+            st.plotly_chart(fig,use_container_width=True)
+            st.subheader("All execution routes · ranked by modelled net edge")
             st.dataframe(df,hide_index=True)
         else: st.info("No routes passed screening.")
         st.caption("Same-chain only. Assumed 500k EVM gas / 400k Solana compute units, two signatures, $2 L1 allowance on rollups, 10 bps extra reserve per leg. No executable quotes; no bridging.")
