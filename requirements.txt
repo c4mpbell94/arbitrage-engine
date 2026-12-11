@@ -4,3 +4,4 @@ statsmodels
 streamlit
 plotly
 yfinance>=0.2.54
+scipy
